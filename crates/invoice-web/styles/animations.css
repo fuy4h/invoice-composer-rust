@@ -1,0 +1,113 @@
+/* ============================================================
+   ANIMATIONS.CSS — Keyframes & motion utilities
+   ============================================================ */
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes fadeSlideIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fadeSlideUp {
+  from { opacity: 0; transform: translateY(20px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fadeSlideRight {
+  from { opacity: 0; transform: translateX(-14px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes toastIn {
+  from { opacity: 0; transform: translateX(20px) scale(0.94); }
+  to   { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+@keyframes toastOut {
+  from { opacity: 1; transform: translateX(0) scale(1); }
+  to   { opacity: 0; transform: translateX(20px) scale(0.94); }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.5; }
+}
+
+@keyframes shimmer {
+  0%   { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+@keyframes scaleIn {
+  from { opacity: 0; transform: scale(0.92); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
+@keyframes bounceIn {
+  0%   { opacity: 0; transform: scale(0.7); }
+  60%  { opacity: 1; transform: scale(1.06); }
+  80%  { transform: scale(0.97); }
+  100% { transform: scale(1); }
+}
+
+@keyframes dotBlink {
+  0%, 80%, 100% { transform: scale(0); opacity: 0.4; }
+  40%           { transform: scale(1);   opacity: 1; }
+}
+
+@keyframes resultReveal {
+  from { opacity: 0; transform: translateY(16px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes glowPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(56,139,253,0); }
+  50%       { box-shadow: 0 0 0 6px rgba(56,139,253,0.15); }
+}
+
+/* === Utility animation classes === */
+.animate-fade-in       { animation: fadeIn 0.3s ease; }
+.animate-slide-in      { animation: fadeSlideIn 0.3s ease; }
+.animate-slide-up      { animation: fadeSlideUp 0.4s ease; }
+.animate-result        { animation: resultReveal 0.4s cubic-bezier(0.16,1,0.3,1) both; }
+.animate-bounce-in     { animation: bounceIn 0.45s cubic-bezier(0.34,1.56,0.64,1); }
+.animate-pulse         { animation: pulse 2s ease infinite; }
+.animate-spin          { animation: spin 0.8s linear infinite; }
+
+/* Staggered result cards */
+.result-card:nth-child(1) { animation-delay: 0ms; }
+.result-card:nth-child(2) { animation-delay: 60ms; }
+.result-card:nth-child(3) { animation-delay: 120ms; }
+.result-card:nth-child(4) { animation-delay: 180ms; }
+.result-card:nth-child(5) { animation-delay: 240ms; }
+.result-card:nth-child(n+6) { animation-delay: 300ms; }
+
+/* === Skeleton loading === */
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--bg-tertiary) 25%,
+    var(--bg-elevated) 50%,
+    var(--bg-tertiary) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+  border-radius: var(--radius-sm);
+}
+
+/* === Page transitions === */
+.page-enter { animation: fadeSlideIn 0.3s ease; }
+
+/* === Interactive states === */
+.hover-lift { transition: transform var(--transition-base); }
+.hover-lift:hover { transform: translateY(-2px); }
+
+.hover-glow:hover { box-shadow: var(--glow-blue); }

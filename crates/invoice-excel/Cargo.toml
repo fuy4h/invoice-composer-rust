@@ -1,0 +1,14 @@
+[package]
+name = "invoice-excel"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+invoice-core = { path = "../invoice-core" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+calamine = "0.35"
+rust_xlsxwriter = "0.80"
+csv = "1.3"

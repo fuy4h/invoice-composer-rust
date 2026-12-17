@@ -1,0 +1,11 @@
+services:
+  invoice-composer-rust:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: invoice-composer-rust
+    ports:
+      - "8088:8000"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

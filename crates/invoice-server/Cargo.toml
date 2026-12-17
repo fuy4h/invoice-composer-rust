@@ -1,0 +1,19 @@
+[package]
+name = "invoice-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+invoice-core = { path = "../invoice-core" }
+invoice-storage = { path = "../invoice-storage" }
+invoice-excel = { path = "../invoice-excel" }
+invoice-ocr = { path = "../invoice-ocr" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+axum = { version = "0.7", features = ["multipart"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["fs", "cors", "limit"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"

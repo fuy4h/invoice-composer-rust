@@ -1,0 +1,41 @@
+[package]
+name = "invoice-web"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+invoice-core = { path = "../invoice-core" }
+serde.workspace = true
+serde_json.workspace = true
+leptos = { version = "0.6", features = ["csr"] }
+gloo-net = "0.6"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "HtmlInputElement",
+    "HtmlTextAreaElement",
+    "FileList",
+    "File",
+    "FormData",
+    "Blob",
+    "BlobPropertyBag",
+    "Url",
+    "HtmlAnchorElement",
+    "Element",
+    "HtmlElement",
+    "EventTarget",
+    "KeyboardEvent",
+    "ClipboardEvent",
+    "DragEvent",
+    "MouseEvent",
+    "DomRect",
+    "DataTransfer",
+    "DataTransferItemList",
+    "DataTransferItem",
+] }
+
+[build-dependencies]
+syn = { version = "2", features = ["visit-mut"] }

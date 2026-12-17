@@ -1,0 +1,12 @@
+[package]
+name = "invoice-storage"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+invoice-core = { path = "../invoice-core" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+rusqlite = { version = "0.32", features = ["bundled"] }
