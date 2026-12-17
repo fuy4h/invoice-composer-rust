@@ -6,12 +6,13 @@ use axum::{
     Router,
 };
 use invoice_core::{
-    compose_batch, get_combo_signature, load_sample_materials, parse_legacy_backup_json,
-    reroll_invoice, BatchComposeRequest, DailyLog, InvoiceResult, InvoiceSettings, Material,
-    PatternEntry, RerollRequest,
+    compose_batch, compose_gop_don_batch, get_combo_signature, load_sample_materials,
+    parse_legacy_backup_json, reroll_invoice, BatchComposeRequest, DailyLog, InvoiceResult,
+    InvoiceSettings, Material, PatternEntry, RerollRequest,
 };
 use invoice_excel::{
-    export_csv, export_inventory_xlsx, export_json, export_txt, export_xlsx, parse_excel_bytes,
+    export_csv, export_inventory_xlsx, export_json, export_txt, export_xlsx,
+    parse_catalog_csv_bytes, parse_excel_bytes, parse_materials_json,
 };
 use invoice_ocr::OcrEngine;
 use invoice_storage::Storage;
@@ -115,6 +116,142 @@ async fn delete_material(
             Json(serde_json::json!({ "ok": true })).into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateMaterialReq {
+    name: String,
+    #[serde(default)]
+    code: String,
+    price_vnd: i64,
+    #[serde(default)]
+    price_vnd2: i64,
+    stock: i64,
+    #[serde(default = "default_unit")]
+    unit: String,
+}
+
+async fn update_material_handler(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateMaterialReq>,
+) -> impl IntoResponse {
+    let name = req.name.trim().to_string();
+    if name.is_empty() || (req.price_vnd <= 0 && req.price_vnd2 <= 0) {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "Tên vật tư không được trống và phải có ít nhất 1 mức giá > 0",
+        )
+        .into_response();
+    }
+    let primary = if req.price_vnd > 0 {
+        req.price_vnd
+    } else {
+        req.price_vnd2
+    };
+    let code = if req.code.trim().is_empty() {
+        name.clone()
+    } else {
+        req.code.trim().to_string()
+    };
+    let unit = if req.unit.trim().is_empty() {
+        "cái".to_string()
+    } else {
+        req.unit.trim().to_string()
+    };
+    let mat = Material {
+        id,
+        code,
+        name,
+        price_vnd: req.price_vnd.max(0),
+        price: req.price_vnd.max(0) as f64 / 1000.0,
+        price_vnd2: req.price_vnd2.max(0),
+        price2: req.price_vnd2.max(0) as f64 / 1000.0,
+        stock: req.stock.max(0),
+        category: Material::infer_category(primary as f64 / 1000.0),
+        unit,
+        created_at: 0,
+    };
+    match st.storage.update_material(&mat) {
+        Ok(true) => Json(mat).into_response(),
+        Ok(false) => err_resp(StatusCode::NOT_FOUND, "Không tìm thấy vật tư").into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn export_materials_json_handler(State(st): State<AppState>) -> impl IntoResponse {
+    let mats = match st.storage.get_materials() {
+        Ok(v) => v,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let date_tag = chrono::Local::now().format("%Y%m%d").to_string();
+    match serde_json::to_string_pretty(&mats) {
+        Ok(json) => {
+            let disp = format!("attachment; filename=\"vat_tu_{date_tag}.json\"");
+            (
+                [
+                    (header::CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
+                    (header::CONTENT_DISPOSITION, disp),
+                ],
+                json.into_bytes(),
+            )
+                .into_response()
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn import_csv(State(st): State<AppState>, mut multipart: Multipart) -> impl IntoResponse {
+    let mut file_bytes: Option<Vec<u8>> = None;
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if let Ok(bytes) = field.bytes().await {
+            if !bytes.is_empty() {
+                file_bytes = Some(bytes.to_vec());
+                break;
+            }
+        }
+    }
+    let Some(bytes) = file_bytes else {
+        return err_resp(StatusCode::BAD_REQUEST, "Không nhận được file CSV").into_response();
+    };
+    match parse_catalog_csv_bytes(&bytes) {
+        Ok(mats) => {
+            let mut added = 0usize;
+            for m in &mats {
+                if st.storage.upsert_material(m).is_ok() {
+                    let _ = st.storage.upsert_inventory_item(m);
+                    added += 1;
+                }
+            }
+            Json(serde_json::json!({ "ok": true, "count": added })).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ImportJsonReq {
+    json: String,
+}
+
+async fn import_json_materials(
+    State(st): State<AppState>,
+    Json(req): Json<ImportJsonReq>,
+) -> impl IntoResponse {
+    match parse_materials_json(&req.json) {
+        Ok(mats) => {
+            let mut added = 0usize;
+            for m in &mats {
+                if st.storage.upsert_material(m).is_ok() {
+                    let _ = st.storage.upsert_inventory_item(m);
+                    added += 1;
+                }
+            }
+            Json(serde_json::json!({ "ok": true, "count": added })).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }
 
@@ -258,7 +395,8 @@ async fn compose_handler(
     State(st): State<AppState>,
     Json(req): Json<BatchComposeRequest>,
 ) -> impl IntoResponse {
-    if req.targets.is_empty() {
+    let has_groups = req.is_gop_don && !req.gop_don_groups.is_empty();
+    if !has_groups && req.targets.is_empty() {
         return err_resp(StatusCode::BAD_REQUEST, "Danh sách mệnh giá trống").into_response();
     }
     let materials = match st.storage.get_materials() {
@@ -271,15 +409,26 @@ async fn compose_handler(
     let memory = st.storage.get_composition_memory().unwrap_or_default();
 
     let resp = tokio::task::spawn_blocking(move || {
-        compose_batch(
-            &req.targets,
-            &materials,
-            &settings,
-            daily_used,
-            memory.reroll_away_counts,
-            memory.patterns_by_target,
-            req.is_gop_don,
-        )
+        if has_groups {
+            compose_gop_don_batch(
+                &req.gop_don_groups,
+                &materials,
+                &settings,
+                daily_used,
+                memory.reroll_away_counts,
+                memory.patterns_by_target,
+            )
+        } else {
+            compose_batch(
+                &req.targets,
+                &materials,
+                &settings,
+                daily_used,
+                memory.reroll_away_counts,
+                memory.patterns_by_target,
+                req.is_gop_don,
+            )
+        }
     })
     .await;
 
@@ -316,6 +465,8 @@ async fn reroll_handler(
 
     let mut ctx = invoice_core::HistoryContext::default();
     ctx.current_index = req.current_index;
+    ctx.last_used = req.neighbor_last_used;
+    ctx.usage_counts = req.neighbor_usage_counts;
     ctx.daily_used_counts = daily_used;
     ctx.reroll_away_counts = memory.reroll_away_counts;
     ctx.is_gop_don = req.is_gop_don;
@@ -650,10 +801,12 @@ async fn main() {
         .route("/health", get(health))
         .route("/state", get(get_state))
         .route("/materials", post(add_material).delete(clear_materials))
-        .route("/materials/:id", delete(delete_material))
+        .route("/materials/:id", put(update_material_handler).delete(delete_material))
         .route("/materials/seed-sample", post(seed_sample))
         .route("/settings", put(update_settings))
         .route("/import-excel", post(import_excel))
+        .route("/import-csv", post(import_csv))
+        .route("/import-json", post(import_json_materials))
         .route("/import-bulk", post(import_bulk))
         .route("/migrate-legacy", post(migrate_legacy))
         .route("/compose", post(compose_handler))
@@ -662,6 +815,7 @@ async fn main() {
         .route("/inventory/reset", post(reset_inventory))
         .route("/inventory/:id", patch(update_inventory_handler).delete(delete_inventory_handler))
         .route("/daily-logs", delete(clear_daily_logs_handler))
+        .route("/export/materials/json", get(export_materials_json_handler))
         .route("/export/inventory/:format", get(export_inventory_handler))
         .route("/ocr", post(ocr_handler))
         .route("/export/:format", post(export_handler));

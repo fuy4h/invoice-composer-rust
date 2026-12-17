@@ -330,6 +330,9 @@ mod tests {
             warnings: vec![],
             replacements: vec![],
             exhausted_all_rerolls: false,
+            is_gop_don: false,
+            sub_targets: vec![],
+            line_results: vec![],
         };
         let bytes = export_xlsx(&[res], "6000", "6000", "05/12/2026").unwrap();
         assert!(bytes.len() > 1000);

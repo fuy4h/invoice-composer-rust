@@ -21,6 +21,27 @@ async fn parse_err(resp: gloo_net::http::Response) -> String {
     }
 }
 
+fn trigger_download(bytes: &[u8], filename: &str) -> Result<(), String> {
+    let u8_arr = js_sys::Uint8Array::from(bytes);
+    let parts = js_sys::Array::new();
+    parts.push(&u8_arr);
+    let bag = BlobPropertyBag::new();
+    let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &bag)
+        .map_err(|e| format!("{e:?}"))?;
+    let url = Url::create_object_url_with_blob(&blob).map_err(|e| format!("{e:?}"))?;
+    let doc = web_sys::window().unwrap().document().unwrap();
+    let a = doc
+        .create_element("a")
+        .unwrap()
+        .dyn_into::<HtmlAnchorElement>()
+        .unwrap();
+    a.set_href(&url);
+    a.set_download(filename);
+    a.click();
+    let _ = Url::revoke_object_url(&url);
+    Ok(())
+}
+
 pub async fn fetch_state() -> Result<AppStateSnapshot, String> {
     let resp = Request::get("/api/state")
         .send()
@@ -36,8 +57,10 @@ pub async fn fetch_state() -> Result<AppStateSnapshot, String> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AddMaterialBody {
+struct MaterialPayload {
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
     price_vnd: i64,
     price_vnd2: i64,
     stock: i64,
@@ -47,14 +70,44 @@ struct AddMaterialBody {
 pub async fn add_material(
     name: String,
     price_vnd: i64,
+    price_vnd2: i64,
     stock: i64,
     unit: String,
 ) -> Result<Material, String> {
     let resp = Request::post("/api/materials")
-        .json(&AddMaterialBody {
+        .json(&MaterialPayload {
             name,
+            code: None,
             price_vnd,
-            price_vnd2: 0,
+            price_vnd2,
+            stock,
+            unit,
+        })
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.ok() {
+        return Err(parse_err(resp).await);
+    }
+    resp.json::<Material>().await.map_err(|e| e.to_string())
+}
+
+pub async fn update_material(
+    id: &str,
+    name: String,
+    code: String,
+    price_vnd: i64,
+    price_vnd2: i64,
+    stock: i64,
+    unit: String,
+) -> Result<Material, String> {
+    let resp = Request::put(&format!("/api/materials/{id}"))
+        .json(&MaterialPayload {
+            name,
+            code: Some(code),
+            price_vnd,
+            price_vnd2,
             stock,
             unit,
         })
@@ -144,6 +197,53 @@ pub async fn import_excel(file: File) -> Result<usize, String> {
         .map_err(|e| e.to_string())
 }
 
+pub async fn import_csv(file: File) -> Result<usize, String> {
+    #[derive(Deserialize)]
+    struct Resp {
+        count: usize,
+    }
+    let form = FormData::new().map_err(|e| format!("{e:?}"))?;
+    form.append_with_blob("file", &file)
+        .map_err(|e| format!("{e:?}"))?;
+    let resp = Request::post("/api/import-csv")
+        .body(form)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.ok() {
+        return Err(parse_err(resp).await);
+    }
+    resp.json::<Resp>()
+        .await
+        .map(|r| r.count)
+        .map_err(|e| e.to_string())
+}
+
+pub async fn import_json_materials(json: String) -> Result<usize, String> {
+    #[derive(Serialize)]
+    struct Req {
+        json: String,
+    }
+    #[derive(Deserialize)]
+    struct Resp {
+        count: usize,
+    }
+    let resp = Request::post("/api/import-json")
+        .json(&Req { json })
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.ok() {
+        return Err(parse_err(resp).await);
+    }
+    resp.json::<Resp>()
+        .await
+        .map(|r| r.count)
+        .map_err(|e| e.to_string())
+}
+
 pub async fn import_bulk(text: String) -> Result<usize, String> {
     #[derive(Serialize)]
     struct Req {
@@ -192,9 +292,17 @@ pub async fn migrate_legacy(json: String) -> Result<usize, String> {
         .map_err(|e| e.to_string())
 }
 
-pub async fn compose_batch(targets: Vec<f64>, is_gop_don: bool) -> Result<BatchComposeResponse, String> {
+pub async fn compose_batch(
+    targets: Vec<f64>,
+    is_gop_don: bool,
+    gop_don_groups: Vec<Vec<f64>>,
+) -> Result<BatchComposeResponse, String> {
     let resp = Request::post("/api/compose")
-        .json(&BatchComposeRequest { targets, is_gop_don })
+        .json(&BatchComposeRequest {
+            targets,
+            is_gop_don,
+            gop_don_groups,
+        })
         .map_err(|e| e.to_string())?
         .send()
         .await
@@ -289,6 +397,18 @@ pub async fn clear_daily_logs() -> Result<(), String> {
     Ok(())
 }
 
+pub async fn download_materials_json() -> Result<(), String> {
+    let resp = Request::get("/api/export/materials/json")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.ok() {
+        return Err(parse_err(resp).await);
+    }
+    let bytes = resp.binary().await.map_err(|e| e.to_string())?;
+    trigger_download(&bytes, "vat_tu.json")
+}
+
 pub async fn download_inventory_export(fmt: &str) -> Result<(), String> {
     let resp = Request::get(&format!("/api/export/inventory/{fmt}"))
         .send()
@@ -298,24 +418,7 @@ pub async fn download_inventory_export(fmt: &str) -> Result<(), String> {
         return Err(parse_err(resp).await);
     }
     let bytes = resp.binary().await.map_err(|e| e.to_string())?;
-    let u8_arr = js_sys::Uint8Array::from(bytes.as_slice());
-    let parts = js_sys::Array::new();
-    parts.push(&u8_arr);
-    let bag = BlobPropertyBag::new();
-    let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &bag)
-        .map_err(|e| format!("{e:?}"))?;
-    let url = Url::create_object_url_with_blob(&blob).map_err(|e| format!("{e:?}"))?;
-    let doc = web_sys::window().unwrap().document().unwrap();
-    let a = doc
-        .create_element("a")
-        .unwrap()
-        .dyn_into::<HtmlAnchorElement>()
-        .unwrap();
-    a.set_href(&url);
-    a.set_download(&format!("ton_kho.{fmt}"));
-    a.click();
-    let _ = Url::revoke_object_url(&url);
-    Ok(())
+    trigger_download(&bytes, &format!("ton_kho.{fmt}"))
 }
 
 pub async fn ocr_images(files: Vec<File>) -> Result<OcrResult, String> {
@@ -366,27 +469,10 @@ pub async fn download_export(
         return Err(parse_err(resp).await);
     }
     let bytes = resp.binary().await.map_err(|e| e.to_string())?;
-    let u8_arr = js_sys::Uint8Array::from(bytes.as_slice());
-    let parts = js_sys::Array::new();
-    parts.push(&u8_arr);
-    let bag = BlobPropertyBag::new();
-    let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &bag)
-        .map_err(|e| format!("{e:?}"))?;
-    let url = Url::create_object_url_with_blob(&blob).map_err(|e| format!("{e:?}"))?;
-    let doc = web_sys::window().unwrap().document().unwrap();
-    let a = doc
-        .create_element("a")
-        .unwrap()
-        .dyn_into::<HtmlAnchorElement>()
-        .unwrap();
-    a.set_href(&url);
     let filename = if fmt == "xlsx" {
         "mau_ban_hang.xlsx".to_string()
     } else {
         format!("hoadon.{fmt}")
     };
-    a.set_download(&filename);
-    a.click();
-    let _ = Url::revoke_object_url(&url);
-    Ok(())
+    trigger_download(&bytes, &filename)
 }

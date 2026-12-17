@@ -182,6 +182,21 @@ pub struct StockWarning {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReplacementSuggestion {
+    pub original_id: String,
+    pub original_name: String,
+    pub replacement: Material,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GopDonLineResult {
+    pub sub_target: f64,
+    pub result: InvoiceResult,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InvoiceResult {
     pub success: bool,
     pub partial: bool,
@@ -191,17 +206,26 @@ pub struct InvoiceResult {
     pub message: String,
     pub warnings: Vec<StockWarning>,
     #[serde(default)]
-    pub replacements: Vec<Material>,
+    pub replacements: Vec<ReplacementSuggestion>,
     #[serde(default)]
     pub exhausted_all_rerolls: bool,
+    #[serde(default)]
+    pub is_gop_don: bool,
+    #[serde(default)]
+    pub sub_targets: Vec<f64>,
+    #[serde(default)]
+    pub line_results: Vec<GopDonLineResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchComposeRequest {
+    #[serde(default)]
     pub targets: Vec<f64>,
     #[serde(default)]
     pub is_gop_don: bool,
+    #[serde(default)]
+    pub gop_don_groups: Vec<Vec<f64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,6 +247,10 @@ pub struct RerollRequest {
     pub current_index: usize,
     #[serde(default)]
     pub is_gop_don: bool,
+    #[serde(default)]
+    pub neighbor_last_used: HashMap<String, usize>,
+    #[serde(default)]
+    pub neighbor_usage_counts: HashMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

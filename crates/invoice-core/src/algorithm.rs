@@ -1,6 +1,6 @@
 use crate::models::{
-    BatchComposeResponse, HistoryContext, InvoiceItem, InvoiceResult, InvoiceSettings, Material,
-    PatternEntry, StockWarning,
+    BatchComposeResponse, GopDonLineResult, HistoryContext, InvoiceItem, InvoiceResult,
+    InvoiceSettings, Material, PatternEntry, ReplacementSuggestion, StockWarning,
 };
 use rand::Rng;
 use std::collections::{HashMap, HashSet};
@@ -649,12 +649,13 @@ fn generate_candidates(
     history_context: Option<&HistoryContext>,
 ) -> Vec<LiteCandidate> {
     let is_gop_don = history_context.map(|h| h.is_gop_don).unwrap_or(false);
+    let cfg_max_types = settings.max_types_per_invoice.clamp(1, 6) as usize;
     let max_types = if is_gop_don {
         1
     } else if target_vnd < 300_000 {
-        3
+        cfg_max_types.min(3)
     } else {
-        4
+        cfg_max_types.min(4)
     };
     let mut candidates = Vec::new();
     let limit_q = settings.max_qty_per_item.max(1);
@@ -1037,6 +1038,9 @@ fn build_invoice_result(
             warnings: Vec::new(),
             replacements: Vec::new(),
             exhausted_all_rerolls: false,
+            is_gop_don: false,
+            sub_targets: Vec::new(),
+            line_results: Vec::new(),
         };
     };
 
@@ -1154,7 +1158,7 @@ fn build_invoice_result(
         }
     };
 
-    let warnings = items
+    let warnings: Vec<StockWarning> = items
         .iter()
         .filter(|it| it.mat.stock < stock_warn_threshold)
         .map(|it| StockWarning {
@@ -1167,6 +1171,33 @@ fn build_invoice_result(
         })
         .collect();
 
+    let used_ids: HashSet<&str> = items.iter().map(|it| it.mat.id.as_str()).collect();
+    let mut replacements: Vec<ReplacementSuggestion> = Vec::new();
+    for w in &warnings {
+        let orig_price = w.mat.effective_primary_vnd();
+        if orig_price <= 0 {
+            continue;
+        }
+        let max_price_delta = ((orig_price as f64) * 0.35).round() as i64;
+        let best_rep = usable
+            .iter()
+            .filter(|m| {
+                m.id != w.mat.id
+                    && !used_ids.contains(m.id.as_str())
+                    && m.stock >= stock_warn_threshold.max(20)
+                    && m.effective_primary_vnd() > 0
+                    && (m.effective_primary_vnd() - orig_price).abs() <= max_price_delta.max(10_000)
+            })
+            .min_by_key(|m| ((m.effective_primary_vnd() - orig_price).abs(), -m.stock));
+        if let Some(rep) = best_rep {
+            replacements.push(ReplacementSuggestion {
+                original_id: w.mat.id.clone(),
+                original_name: w.mat.name.clone(),
+                replacement: (*rep).clone(),
+            });
+        }
+    }
+
     InvoiceResult {
         success,
         partial: !success && diff_k <= 10.0,
@@ -1175,8 +1206,11 @@ fn build_invoice_result(
         diff: diff_k,
         message: msg,
         warnings,
-        replacements: Vec::new(),
+        replacements,
         exhausted_all_rerolls: false,
+        is_gop_don: false,
+        sub_targets: Vec::new(),
+        line_results: Vec::new(),
     }
 }
 
@@ -1204,6 +1238,9 @@ pub fn compose_invoice(
             warnings: Vec::new(),
             replacements: Vec::new(),
             exhausted_all_rerolls: false,
+            is_gop_don: false,
+            sub_targets: Vec::new(),
+            line_results: Vec::new(),
         };
     }
 
@@ -1540,6 +1577,102 @@ pub fn compose_batch(
     }
 }
 
+/// Gộp Đơn: mỗi hóa đơn gồm nhiều mệnh giá con (`groups[i]`), mỗi mệnh giá con ghép độc lập 1 vật tư chính.
+pub fn compose_gop_don_batch(
+    groups: &[Vec<f64>],
+    initial_materials: &[Material],
+    settings: &InvoiceSettings,
+    daily_used_counts: HashMap<String, i64>,
+    reroll_away_counts: HashMap<String, i64>,
+    patterns_by_target: HashMap<String, Vec<PatternEntry>>,
+) -> BatchComposeResponse {
+    let mut working_materials = initial_materials.to_vec();
+    let mut raw_results = Vec::with_capacity(groups.len());
+
+    let mut history = HistoryContext {
+        last_used: HashMap::new(),
+        usage_counts: HashMap::new(),
+        qty_used_counts: HashMap::new(),
+        last_qty_used: HashMap::new(),
+        daily_used_counts,
+        reroll_away_counts,
+        patterns_by_target,
+        current_index: 0,
+        cooldown: settings.invoice_cooldown,
+        bulk_single_count: 0,
+        last_was_bulk_single: false,
+        multi_combo_count: 0,
+        single_item_streak: 0,
+        is_gop_don: true,
+    };
+
+    for sub_targets in groups {
+        let mut line_results = Vec::with_capacity(sub_targets.len());
+        let mut all_items = Vec::new();
+        let mut all_warnings = Vec::new();
+        let mut all_replacements = Vec::new();
+
+        for &sub_target in sub_targets {
+            let res = compose_invoice(sub_target, &working_materials, settings, Some(&history));
+            if res.items.len() == 1 && res.items[0].qty >= 4 {
+                history.bulk_single_count += 1;
+                history.last_was_bulk_single = true;
+            } else {
+                history.last_was_bulk_single = false;
+            }
+            for item in &res.items {
+                let mat_id = &item.mat.id;
+                history.last_used.insert(mat_id.clone(), history.current_index);
+                *history.usage_counts.entry(mat_id.clone()).or_insert(0) += 1;
+                *history.qty_used_counts.entry(mat_id.clone()).or_insert(0) += item.qty;
+                history.last_qty_used.insert(mat_id.clone(), item.qty);
+                history.current_index += 1;
+
+                if let Some(m) = working_materials.iter_mut().find(|m| &m.id == mat_id) {
+                    m.stock = (m.stock - item.qty).max(0);
+                }
+            }
+            all_items.extend(res.items.clone());
+            all_warnings.extend(res.warnings.clone());
+            all_replacements.extend(res.replacements.clone());
+            line_results.push(GopDonLineResult {
+                sub_target,
+                result: res,
+            });
+        }
+
+        let total_k: f64 = line_results.iter().map(|lr| lr.result.total).sum();
+        let target_total_k: f64 = sub_targets.iter().sum();
+        let diff_k = ((total_k - target_total_k).abs() * 100.0).round() / 100.0;
+        let success = !line_results.is_empty() && line_results.iter().all(|lr| lr.result.success);
+        let msg = if success {
+            format!("✓ Gộp đơn khớp chính xác — {} dòng vật tư", line_results.len())
+        } else {
+            format!("≈ Gộp đơn gần khớp (chênh {diff_k:.1}k)")
+        };
+
+        raw_results.push(InvoiceResult {
+            success,
+            partial: !success && diff_k <= 10.0,
+            items: all_items,
+            total: (total_k * 100.0).round() / 100.0,
+            diff: diff_k,
+            message: msg,
+            warnings: all_warnings,
+            replacements: all_replacements,
+            exhausted_all_rerolls: false,
+            is_gop_don: true,
+            sub_targets: sub_targets.clone(),
+            line_results,
+        });
+    }
+
+    BatchComposeResponse {
+        results: raw_results,
+        updated_materials: working_materials,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1637,5 +1770,26 @@ mod tests {
             "85-target batch took too long: {:?}",
             elapsed
         );
+    }
+
+    #[test]
+    fn test_gop_don_batch_and_replacements() {
+        let mats = load_sample_materials();
+        let settings = InvoiceSettings::default();
+        let groups = vec![vec![122.0, 62.0, 20.0], vec![80.0, 40.0]];
+        let batch = compose_gop_don_batch(
+            &groups,
+            &mats,
+            &settings,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        );
+        assert_eq!(batch.results.len(), 2);
+        assert!(batch.results[0].is_gop_don);
+        assert_eq!(batch.results[0].line_results.len(), 3);
+        assert_eq!(batch.results[1].line_results.len(), 2);
+        assert!(batch.results[0].success);
+        assert!(batch.results[1].success);
     }
 }

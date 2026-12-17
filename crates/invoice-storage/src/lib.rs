@@ -173,6 +173,23 @@ impl Storage {
         Ok(())
     }
 
+    pub fn update_material(&self, m: &Material) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let updated = conn.execute(
+            "UPDATE materials SET code = ?1, name = ?2, price_vnd = ?3, price = ?4, price_vnd2 = ?5, price2 = ?6, stock = ?7, category = ?8, unit = ?9 WHERE id = ?10",
+            params![
+                m.code, m.name, m.price_vnd, m.price, m.price_vnd2, m.price2, m.stock, m.category, m.unit, m.id
+            ],
+        )?;
+        let inv_updated = conn.execute(
+            "UPDATE inventory SET code = ?1, name = ?2, price_vnd = ?3, price = ?4, price_vnd2 = ?5, price2 = ?6, stock = ?7, category = ?8, unit = ?9 WHERE id = ?10",
+            params![
+                m.code, m.name, m.price_vnd, m.price, m.price_vnd2, m.price2, m.stock, m.category, m.unit, m.id
+            ],
+        )?;
+        Ok(updated > 0 || inv_updated > 0)
+    }
+
     pub fn clear_materials(&self) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM materials", [])?;
